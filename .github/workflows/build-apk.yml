@@ -275,7 +275,7 @@ jobs:
                       .build()
 
                   try { cm.registerNetworkCallback(wifiReq, wifiCallback) } catch (_: Exception) {}
-                  try { cm.registerNetworkCallback(cellReq, cellCallback) } catch (_: Exception) {}
+                  try { cm.requestNetwork(cellReq, cellCallback) } catch (_: Exception) {}
               }
 
               fun stopMonitoring() {
@@ -289,7 +289,7 @@ jobs:
                       val ip = addrs.firstOrNull()?.hostAddress ?: return false
                       val socket = Socket()
                       network.bindSocket(socket)
-                      socket.connect(InetSocketAddress(ip, 443), 1800)
+                      socket.connect(InetSocketAddress(ip, 443), 1200)
                       socket.close()
                       true
                   } catch (_: Exception) {
@@ -303,7 +303,7 @@ jobs:
                   wifiLinkProps?.routes?.forEach { route ->
                       if (route.isDefaultRoute && route.gateway != null) {
                           val gw = route.gateway?.hostAddress
-                          if (!gw.isNullOrBlank() && gw != "0.0.0.0" && isPortOpen(net, gw, 80, 700)) {
+                          if (!gw.isNullOrBlank() && gw != "0.0.0.0" && isPortOpen(net, gw, 80, 500)) {
                               return gw
                           }
                       }
@@ -314,7 +314,7 @@ jobs:
                       "192.168.10.1", "192.168.31.1", "10.0.0.1", "172.16.0.1"
                   )
                   for (ip in candidates) {
-                      if (isPortOpen(net, ip, 80, 600)) {
+                      if (isPortOpen(net, ip, 80, 450)) {
                           return ip
                       }
                   }
@@ -336,8 +336,8 @@ jobs:
               fun httpGetOnNetwork(network: Network, urlStr: String): Pair<Int, String> {
                   val conn = (network.openConnection(URL(urlStr)) as HttpURLConnection).apply {
                       requestMethod = "GET"
-                      connectTimeout = 6000
-                      readTimeout = 8000
+                      connectTimeout = 3500
+                      readTimeout = 5000
                   }
                   return readResponse(conn)
               }
@@ -351,8 +351,8 @@ jobs:
                   val conn = (network.openConnection(URL(urlStr)) as HttpURLConnection).apply {
                       requestMethod = "POST"
                       doOutput = true
-                      connectTimeout = 6000
-                      readTimeout = 8000
+                      connectTimeout = 4000
+                      readTimeout = 6000
                       setRequestProperty("Content-Type", contentType)
                   }
                   OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(body) }
@@ -404,8 +404,13 @@ jobs:
                   override fun run() {
                       if (!isRunning) return
                       executor.execute {
-                          runCycle()
-                          mainHandler.postDelayed(this, 2000)
+                          try {
+                              runCycle()
+                          } finally {
+                              if (isRunning) {
+                                  mainHandler.postDelayed(pollRunnable, 1000)
+                              }
+                          }
                       }
                   }
               }
@@ -429,6 +434,7 @@ jobs:
                           isRunning = true
                           btnToggle.text = "Stop Relay"
                           updateStatus("Starting...")
+                          mainHandler.removeCallbacks(pollRunnable)
                           mainHandler.post(pollRunnable)
                       } else {
                           isRunning = false
@@ -476,30 +482,42 @@ jobs:
                       val (_, pollBody) = bridge.httpPostOnNetwork(netForServer, relayUrl, pollPayload)
                       val pollJson = JSONObject(pollBody)
 
-                      if (pollJson.optBoolean("has_job", false) && wifiNet != null && routerIp != null) {
+                      if (pollJson.optBoolean("has_job", false)) {
                           val job = pollJson.getJSONObject("job")
                           val jobId = job.getInt("id")
                           val method = job.optString("method", "GET")
                           val path = job.optString("path", "/")
                           val reqBody = job.optString("request_body", "")
+                          val cleanPath = if (path.startsWith("/")) path else "/$path"
 
-                          val targetUrl = "http://$routerIp$path"
-                          val (respCode, respBody) = if (method.equals("POST", ignoreCase = true)) {
-                              bridge.httpPostOnNetwork(wifiNet, targetUrl, reqBody, "application/x-www-form-urlencoded")
+                          updateStatus("Running Job #$jobId ($method $cleanPath)...")
+
+                          val (respCode, respBody) = if (wifiNet != null && routerIp != null) {
+                              try {
+                                  val targetUrl = "http://$routerIp$cleanPath"
+                                  if (method.equals("POST", ignoreCase = true)) {
+                                      bridge.httpPostOnNetwork(wifiNet, targetUrl, reqBody, "application/x-www-form-urlencoded")
+                                  } else {
+                                      bridge.httpGetOnNetwork(wifiNet, targetUrl)
+                                  }
+                              } catch (e: Exception) {
+                                  502 to ("Router request failed: ${e.message ?: "Error"}")
+                              }
                           } else {
-                              bridge.httpGetOnNetwork(wifiNet, targetUrl)
+                              503 to "Wi-Fi or Router IP not available"
                           }
 
                           val resultPayload = JSONObject().apply {
                               put("action", "result")
                               put("session_code", sessionCode)
-                              put("router_ip", routerIp)
+                              put("router_ip", routerIp ?: "")
                               put("job_id", jobId)
                               put("status_code", respCode)
                               put("response_body", respBody)
                           }.toString()
 
                           bridge.httpPostOnNetwork(netForServer, relayUrl, resultPayload)
+                          updateStatus("Done Job #$jobId (HTTP $respCode) | Router: $routerText")
                       }
                   } catch (e: Exception) {
                       updateStatus("Error: ${e.message ?: "Network error"}")
