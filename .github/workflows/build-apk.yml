@@ -394,26 +394,12 @@ jobs:
 
               private val executor = Executors.newSingleThreadExecutor()
               private val mainHandler = Handler(Looper.getMainLooper())
+              private lateinit var pollRunnable: Runnable
 
               private var isRunning = false
               private var sessionCode = ""
               private val serverHost = "dhumketuonline.xyz"
               private val relayUrl = "https://dhumketuonline.xyz/router-relay/customer_poll.php"
-
-              private val pollRunnable = object : Runnable {
-                  override fun run() {
-                      if (!isRunning) return
-                      executor.execute {
-                          try {
-                              runCycle()
-                          } finally {
-                              if (isRunning) {
-                                  mainHandler.postDelayed(pollRunnable, 1000)
-                              }
-                          }
-                      }
-                  }
-              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -428,6 +414,19 @@ jobs:
 
                   bridge = DualNetworkBridge(this)
                   bridge.startMonitoring()
+
+                  pollRunnable = Runnable {
+                      if (!isRunning) return@Runnable
+                      executor.execute {
+                          try {
+                              runCycle()
+                          } finally {
+                              if (isRunning) {
+                                  mainHandler.postDelayed(pollRunnable, 1000)
+                              }
+                          }
+                      }
+                  }
 
                   btnToggle.setOnClickListener {
                       if (!isRunning) {
@@ -533,7 +532,9 @@ jobs:
               override fun onDestroy() {
                   super.onDestroy()
                   isRunning = false
-                  mainHandler.removeCallbacks(pollRunnable)
+                  if (::pollRunnable.isInitialized) {
+                      mainHandler.removeCallbacks(pollRunnable)
+                  }
                   bridge.stopMonitoring()
                   executor.shutdown()
               }
