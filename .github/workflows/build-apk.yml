@@ -283,10 +283,6 @@ jobs:
                   try { cm.unregisterNetworkCallback(cellCallback) } catch (_: Exception) {}
               }
 
-              fun getServerNetwork(): Network? {
-                  return cellularNetwork ?: wifiNetwork ?: cm.activeNetwork
-              }
-
               fun findRouterIp(): String? {
                   val net = wifiNetwork ?: return null
 
@@ -429,11 +425,11 @@ jobs:
               }
 
               private fun runCycle() {
-                  val serverNet = bridge.getServerNetwork()
+                  val cellNet = bridge.cellularNetwork
                   val wifiNet = bridge.wifiNetwork
 
-                  if (serverNet == null) {
-                      updateStatus("No internet network ready")
+                  if (cellNet == null) {
+                      updateStatus("Cellular network unavailable for server")
                       return
                   }
                   if (wifiNet == null) {
@@ -447,8 +443,7 @@ jobs:
                       return
                   }
 
-                  val viaMode = if (bridge.cellularNetwork != null) "4G+WiFi" else "WiFi"
-                  updateStatus("Active ($viaMode) | Router: $routerIp | Code: $sessionCode")
+                  updateStatus("Active (4G+WiFi) | Router: $routerIp | Code: $sessionCode")
 
                   try {
                       val pollPayload = JSONObject().apply {
@@ -457,7 +452,7 @@ jobs:
                           put("router_ip", routerIp)
                       }.toString()
 
-                      val (_, pollBody) = bridge.httpPostOnNetwork(serverNet, relayUrl, pollPayload)
+                      val (_, pollBody) = bridge.httpPostOnNetwork(cellNet, relayUrl, pollPayload)
                       val pollJson = JSONObject(pollBody)
 
                       if (pollJson.optBoolean("has_job", false)) {
@@ -483,7 +478,7 @@ jobs:
                               put("response_body", respBody)
                           }.toString()
 
-                          bridge.httpPostOnNetwork(serverNet, relayUrl, resultPayload)
+                          bridge.httpPostOnNetwork(cellNet, relayUrl, resultPayload)
                       }
                   } catch (e: Exception) {
                       updateStatus("Error: ${e.message ?: "Network error"}")
