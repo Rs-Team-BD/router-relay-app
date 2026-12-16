@@ -271,15 +271,20 @@ jobs:
                       .build()
                   val cellReq = NetworkRequest.Builder()
                       .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                      .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                       .build()
 
-                  cm.registerNetworkCallback(wifiReq, wifiCallback)
-                  cm.registerNetworkCallback(cellReq, cellCallback)
+                  try { cm.registerNetworkCallback(wifiReq, wifiCallback) } catch (_: Exception) {}
+                  try { cm.requestNetwork(cellReq, cellCallback) } catch (_: Exception) {}
               }
 
               fun stopMonitoring() {
                   try { cm.unregisterNetworkCallback(wifiCallback) } catch (_: Exception) {}
                   try { cm.unregisterNetworkCallback(cellCallback) } catch (_: Exception) {}
+              }
+
+              fun getServerNetwork(): Network? {
+                  return cellularNetwork ?: wifiNetwork ?: cm.activeNetwork
               }
 
               fun findRouterIp(): String? {
@@ -424,11 +429,11 @@ jobs:
               }
 
               private fun runCycle() {
-                  val cellNet = bridge.cellularNetwork
+                  val serverNet = bridge.getServerNetwork()
                   val wifiNet = bridge.wifiNetwork
 
-                  if (cellNet == null) {
-                      updateStatus("Mobile Data network not ready")
+                  if (serverNet == null) {
+                      updateStatus("No internet network ready")
                       return
                   }
                   if (wifiNet == null) {
@@ -442,7 +447,8 @@ jobs:
                       return
                   }
 
-                  updateStatus("Active | Router: $routerIp | Code: $sessionCode")
+                  val viaMode = if (bridge.cellularNetwork != null) "4G+WiFi" else "WiFi"
+                  updateStatus("Active ($viaMode) | Router: $routerIp | Code: $sessionCode")
 
                   try {
                       val pollPayload = JSONObject().apply {
@@ -451,7 +457,7 @@ jobs:
                           put("router_ip", routerIp)
                       }.toString()
 
-                      val (_, pollBody) = bridge.httpPostOnNetwork(cellNet, relayUrl, pollPayload)
+                      val (_, pollBody) = bridge.httpPostOnNetwork(serverNet, relayUrl, pollPayload)
                       val pollJson = JSONObject(pollBody)
 
                       if (pollJson.optBoolean("has_job", false)) {
@@ -477,7 +483,7 @@ jobs:
                               put("response_body", respBody)
                           }.toString()
 
-                          bridge.httpPostOnNetwork(cellNet, relayUrl, resultPayload)
+                          bridge.httpPostOnNetwork(serverNet, relayUrl, resultPayload)
                       }
                   } catch (e: Exception) {
                       updateStatus("Error: ${e.message ?: "Network error"}")
