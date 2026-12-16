@@ -275,7 +275,7 @@ jobs:
                       .build()
 
                   try { cm.registerNetworkCallback(wifiReq, wifiCallback) } catch (_: Exception) {}
-                  try { cm.requestNetwork(cellReq, cellCallback) } catch (_: Exception) {}
+                  try { cm.registerNetworkCallback(cellReq, cellCallback) } catch (_: Exception) {}
               }
 
               fun stopMonitoring() {
@@ -283,12 +283,17 @@ jobs:
                   try { cm.unregisterNetworkCallback(cellCallback) } catch (_: Exception) {}
               }
 
-              fun resolveHostOnNetwork(network: Network, host: String): String {
+              fun canReachHostOnNetwork(network: Network, host: String): Boolean {
                   return try {
                       val addrs = network.getAllByName(host)
-                      addrs.firstOrNull()?.hostAddress ?: host
+                      val ip = addrs.firstOrNull()?.hostAddress ?: return false
+                      val socket = Socket()
+                      network.bindSocket(socket)
+                      socket.connect(InetSocketAddress(ip, 443), 1800)
+                      socket.close()
+                      true
                   } catch (_: Exception) {
-                      host
+                      false
                   }
               }
 
@@ -343,17 +348,11 @@ jobs:
                   body: String,
                   contentType: String = "application/json; charset=utf-8"
               ): Pair<Int, String> {
-                  val url = URL(urlStr)
-                  val hostHeader = url.host
-                  val resolvedIp = resolveHostOnNetwork(network, hostHeader)
-                  val targetUrl = URL(url.protocol, resolvedIp, url.port, url.file)
-
-                  val conn = (network.openConnection(targetUrl) as HttpURLConnection).apply {
+                  val conn = (network.openConnection(URL(urlStr)) as HttpURLConnection).apply {
                       requestMethod = "POST"
                       doOutput = true
                       connectTimeout = 6000
                       readTimeout = 8000
-                      setRequestProperty("Host", hostHeader)
                       setRequestProperty("Content-Type", contentType)
                   }
                   OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(body) }
@@ -398,6 +397,7 @@ jobs:
 
               private var isRunning = false
               private var sessionCode = ""
+              private val serverHost = "dhumketuonline.xyz"
               private val relayUrl = "https://dhumketuonline.xyz/router-relay/customer_poll.php"
 
               private val pollRunnable = object : Runnable {
@@ -440,37 +440,43 @@ jobs:
               }
 
               private fun runCycle() {
-                  val cellNet = bridge.cellularNetwork
                   val wifiNet = bridge.wifiNetwork
+                  val cellNet = bridge.cellularNetwork
 
-                  if (cellNet == null) {
-                      updateStatus("Cellular network unavailable for server")
-                      return
-                  }
-                  if (wifiNet == null) {
-                      updateStatus("Wi-Fi network not connected")
+                  if (wifiNet == null && cellNet == null) {
+                      updateStatus("No Wi-Fi or Mobile Data available")
                       return
                   }
 
-                  val routerIp = bridge.findRouterIp()
-                  if (routerIp == null) {
-                      updateStatus("Wi-Fi connected, but Router IP not found")
+                  val routerIp = if (wifiNet != null) bridge.findRouterIp() else null
+
+                  val serverNet: Pair<android.net.Network, String>? = when {
+                      wifiNet != null && bridge.canReachHostOnNetwork(wifiNet, serverHost) -> wifiNet to "Wi-Fi Net"
+                      cellNet != null -> cellNet to "Mobile Data"
+                      wifiNet != null -> wifiNet to "Wi-Fi"
+                      else -> null
+                  }
+
+                  if (serverNet == null) {
+                      updateStatus("Server path unavailable")
                       return
                   }
 
-                  updateStatus("Active (4G+WiFi) | Router: $routerIp | Code: $sessionCode")
+                  val (netForServer, netLabel) = serverNet
+                  val routerText = routerIp ?: "No Router"
+                  updateStatus("Active ($netLabel) | Router: $routerText | Code: $sessionCode")
 
                   try {
                       val pollPayload = JSONObject().apply {
                           put("action", "poll")
                           put("session_code", sessionCode)
-                          put("router_ip", routerIp)
+                          put("router_ip", routerIp ?: "")
                       }.toString()
 
-                      val (_, pollBody) = bridge.httpPostOnNetwork(cellNet, relayUrl, pollPayload)
+                      val (_, pollBody) = bridge.httpPostOnNetwork(netForServer, relayUrl, pollPayload)
                       val pollJson = JSONObject(pollBody)
 
-                      if (pollJson.optBoolean("has_job", false)) {
+                      if (pollJson.optBoolean("has_job", false) && wifiNet != null && routerIp != null) {
                           val job = pollJson.getJSONObject("job")
                           val jobId = job.getInt("id")
                           val method = job.optString("method", "GET")
@@ -493,7 +499,7 @@ jobs:
                               put("response_body", respBody)
                           }.toString()
 
-                          bridge.httpPostOnNetwork(cellNet, relayUrl, resultPayload)
+                          bridge.httpPostOnNetwork(netForServer, relayUrl, resultPayload)
                       }
                   } catch (e: Exception) {
                       updateStatus("Error: ${e.message ?: "Network error"}")
