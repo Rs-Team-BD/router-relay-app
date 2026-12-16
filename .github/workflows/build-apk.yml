@@ -283,6 +283,15 @@ jobs:
                   try { cm.unregisterNetworkCallback(cellCallback) } catch (_: Exception) {}
               }
 
+              fun resolveHostOnNetwork(network: Network, host: String): String {
+                  return try {
+                      val addrs = network.getAllByName(host)
+                      addrs.firstOrNull()?.hostAddress ?: host
+                  } catch (_: Exception) {
+                      host
+                  }
+              }
+
               fun findRouterIp(): String? {
                   val net = wifiNetwork ?: return null
 
@@ -334,11 +343,17 @@ jobs:
                   body: String,
                   contentType: String = "application/json; charset=utf-8"
               ): Pair<Int, String> {
-                  val conn = (network.openConnection(URL(urlStr)) as HttpURLConnection).apply {
+                  val url = URL(urlStr)
+                  val hostHeader = url.host
+                  val resolvedIp = resolveHostOnNetwork(network, hostHeader)
+                  val targetUrl = URL(url.protocol, resolvedIp, url.port, url.file)
+
+                  val conn = (network.openConnection(targetUrl) as HttpURLConnection).apply {
                       requestMethod = "POST"
                       doOutput = true
                       connectTimeout = 6000
                       readTimeout = 8000
+                      setRequestProperty("Host", hostHeader)
                       setRequestProperty("Content-Type", contentType)
                   }
                   OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(body) }
